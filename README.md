@@ -35,8 +35,8 @@ anywhere a built-in Lovelace card does.
 
 Use one row per UPS or whole-house battery. The plug shows input availability. A broken
 line means the UPS is on battery or the house is off grid. Each device reports its
-own status, so a UPS can stay online while the house is off grid. Tap a reading to
-open its Home Assistant details.
+own status, so a UPS can stay online while the house is off grid. Tap a name to
+expand the system details. Tap a reading for its Home Assistant history.
 
 ```yaml
 type: custom:dash-ups
@@ -48,20 +48,33 @@ systems:
     charge: sensor.rack_battery_charge
     load: sensor.rack_load
     runtime: sensor.rack_battery_runtime
+    input_voltage: sensor.rack_input_voltage
+    output_voltage: sensor.rack_output_voltage
   - name: House
     subtitle: Sigenergy
     kind: house
     status: sensor.plant_grid_connection_status
     charge: sensor.plant_battery_state_of_charge
+    health: sensor.plant_battery_state_of_health
     load: sensor.plant_consumed_power
     energy: sensor.plant_available_max_discharging_capacity
     rated_power: sensor.plant_ess_rated_discharging_power
     available_power: sensor.plant_available_max_discharging_power
 ```
 
-Only `title` and `subtitle` are optional within this example. Include only the systems
+The title, subtitles, voltage sensors and health sensor are optional. Include only the systems
 you need. UPS status accepts NUT flags (`OL`, `OB`, including combined flags), Online
 or On Battery. Charge and UPS load use percent. UPS runtime supports s, min and h.
+
+Input and output voltage sensors use V. Zero output triggers a fault and hides
+runtime. A missing configured output shows “Output unknown”. NUT flags such as
+LB, OVER, RB and BYPASS display warnings, including when mains power is present.
+The battery timer uses the status change time reported by Home Assistant. Device
+polling can delay it. Reopening the dashboard after a flag change can shorten it.
+
+Optional UPS `wall_power` and `output_power` sensors accept W or kW. Their readings
+appear separately in details. The card never estimates output from load percentage.
+House details include available energy, demand, rated output and optional `health` (%).
 
 For a house, use the plant totals, including both inverters when present.
 Grid status accepts `on_grid`, `off_grid_auto` and `off_grid_manual`. Load is current

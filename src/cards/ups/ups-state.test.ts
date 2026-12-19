@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { fakeHass } from '../../storybook/fixtures';
-import { note, row, summary, validate, type SystemConfig } from './ups-state';
+import {
+  details,
+  elapsed,
+  transferStart,
+  voltage,
+  note,
+  row,
+  summary,
+  validate,
+  type SystemConfig,
+} from './ups-state';
 
 const ups = {
   kind: 'ups',
@@ -66,7 +76,7 @@ describe('backup power', () => {
   );
   it('separates grid connection from each UPS input', () => {
     expect(summary([view(ups), view(house)])).toBe('Grid connected');
-    expect(summary([view(ups, { 'sensor.status': reading('OB LB') }), view(house)])).toBe('Study on battery');
+    expect(summary([view(ups, { 'sensor.status': reading('OB LB') }), view(house)])).toBe('1 fault');
     for (const state of ['off_grid_auto', 'off_grid_manual']) {
       expect(summary([view(ups), view(house, { 'sensor.grid': reading(state) })])).toBe('House off grid');
     }
@@ -87,5 +97,82 @@ describe('backup power', () => {
     for (const name of ['limit', 'rated', 'available', 'demand']) {
       expect(view(house, { ['sensor.' + name]: reading('unavailable') }).runtime).toBe('—');
     }
+  });
+});
+
+describe('UPS diagnostics', () => {
+  const device = {
+    ...ups,
+    input_voltage: 'sensor.in',
+    output_voltage: 'sensor.out',
+    wall_power: 'sensor.plug',
+    output_power: 'sensor.watts',
+  };
+  const onBattery = {
+    'sensor.in': reading(0, 'V'),
+    'sensor.out': reading(230, 'V'),
+    'sensor.status': reading('OB'),
+  };
+
+  it('distinguishes no supply, no output and absent readings, including zero load', () => {
+    expect(view(device, onBattery)).toMatchObject({
+      inputV: 0,
+      outputV: 230,
+      problems: [],
+      loadText: '0%',
+      runtime: '2h 50m',
+    });
+    expect(view(device, { ...onBattery, 'sensor.out': reading(0, 'V') })).toMatchObject({
+      problems: ['No output · 0 V'],
+      runtime: '—',
+    });
+    for (const value of [reading('unknown', 'V'), reading(0, 'W'), reading(-1, 'V')]) {
+      expect(view(device, { 'sensor.out': value })).toMatchObject({ outputUnknown: true, problems: [] });
+    }
+    expect(view(ups)).toMatchObject({ outputUnknown: false, problems: [] });
+    expect(voltage(0.1)).not.toBe('0 V');
+    expect(voltage(239.71, true)).toBe('239.7 V');
+  });
+  it('keeps warnings independent of input and prioritises measured loss', () => {
+    expect(view(device, { ...onBattery, 'sensor.status': reading('OL RB BYPASS') })).toMatchObject({
+      source: 'connected',
+      problems: ['Replace battery', 'Bypass active'],
+    });
+    const r = view(device, {
+      ...onBattery,
+      'sensor.status': reading('OB LB OVER'),
+      'sensor.out': reading(0, 'V'),
+    });
+    expect(r.problems).toEqual(['No output · 0 V', 'Overload', 'Low battery']);
+    expect(summary([r])).toBe('3 faults');
+    expect(row(device, {}).missing).toBe(true);
+    expect(row(device, fakeHass({ 'sensor.status': reading('FSD') }).states).missing).toBe(false);
+  });
+  it('handles concurrent transfers, unavailable times and additional flags', () => {
+    const now = Date.parse('2026-01-02T00:05:00Z');
+    const stamp = (age: number) => ({
+      entity_id: 'sensor.status',
+      ...reading('OB'),
+      last_changed: new Date(now - age).toISOString(),
+    });
+    const start = transferStart(stamp(90000), undefined, now);
+    expect(elapsed(start, now)).toBe('1m 30s');
+    expect(elapsed(transferStart(stamp(5000), start, now), now)).toBe('1m 30s');
+    expect(elapsed(transferStart(stamp(30000), undefined, now), now)).toBe('30s');
+    expect(transferStart(stamp(-5000), undefined, now)).toBeUndefined();
+    expect(elapsed(undefined, now)).toBe('');
+    expect(summary([view(device, onBattery), view({ ...device, name: 'Office' }, onBattery)])).toBe(
+      '2 on battery',
+    );
+  });
+  it('keeps wall draw separate and reports only measured watts', () => {
+    const states = fakeHass({ ...readings, ...onBattery, 'sensor.plug': reading(0.385, 'kW') }).states;
+    expect(Object.fromEntries(details(row(device, states), states, '30s'))).toMatchObject({
+      'Time on battery': '30s',
+      'Output power': 'Not reported',
+      'Wall plug draw': '385 W',
+    });
+    const watts = fakeHass({ 'sensor.watts': reading(0, 'W') }).states;
+    expect(Object.fromEntries(details(row(device, states), watts, ''))['Output power']).toBe('0 W');
   });
 });

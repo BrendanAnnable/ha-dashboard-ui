@@ -10,8 +10,15 @@ interface System {
 
 export type SystemConfig = System &
   (
-    | { kind: 'ups'; runtime: string }
-    | { kind: 'house'; energy: string; rated_power: string; available_power: string }
+    | {
+        kind: 'ups';
+        runtime: string;
+        input_voltage?: string;
+        output_voltage?: string;
+        wall_power?: string;
+        output_power?: string;
+      }
+    | { kind: 'house'; energy: string; rated_power: string; available_power: string; health?: string }
   );
 
 export interface UpsConfig {
@@ -35,7 +42,10 @@ export function validate(config: UpsConfig) {
 }
 
 export function entities(s: SystemConfig) {
+  const extra =
+    s.kind === 'ups' ? [s.input_voltage, s.output_voltage, s.wall_power, s.output_power] : [s.health];
   return [
+    ...extra.filter((id): id is string => id !== undefined),
     s.status,
     s.charge,
     s.load,
@@ -109,7 +119,15 @@ export function row(s: SystemConfig, states: Hass['states']) {
           minutes: value(states[s.runtime], duration),
           energy: undefined,
         };
-  const missing = source === 'unknown' && [charge, load, minutes, energy].every((n) => n === undefined);
+  const volts = (id?: string) => (id ? value(states[id], { v: 1 }) : undefined);
+  const inputV = s.kind === 'ups' ? volts(s.input_voltage) : undefined;
+  const outputV = s.kind === 'ups' ? volts(s.output_voltage) : undefined;
+  const outputUnknown = s.kind === 'ups' && !!s.output_voltage && outputV === undefined;
+  const problems = s.kind === 'ups' ? warnings(states[s.status], outputV) : [];
+  const missing =
+    !problems.length &&
+    source === 'unknown' &&
+    [charge, load, minutes, energy, inputV, outputV].every((n) => n === undefined);
   const changes = entities(s).map((id) => states[id]);
   const since =
     missing && changes.every((e) => e?.state === 'unavailable' && e.last_changed)
@@ -117,13 +135,33 @@ export function row(s: SystemConfig, states: Hass['states']) {
       : NaN;
   const loadText =
     load === undefined ? '—' : s.kind === 'house' ? String(Number(load.toFixed(2))) : Math.round(load) + '%';
-  return { s, source, charge, ratio, loadText, missing, since, runtime: time(minutes, s.kind === 'house') };
+  return {
+    s,
+    source,
+    charge,
+    ratio,
+    loadText,
+    missing,
+    since,
+    inputV,
+    outputV,
+    outputUnknown,
+    problems,
+    runtime: outputV === 0 ? '—' : time(minutes, s.kind === 'house'),
+  };
 }
 
 export type Row = ReturnType<typeof row>;
 
 export function summary(rows: Row[]) {
   if (rows.every((r) => r.missing)) return 'No data';
+  const faults = rows.reduce((n, r) => n + r.problems.length, 0);
+  if (faults) return faults === 1 ? '1 fault' : faults + ' faults';
+  if (rows.some((r) => r.outputUnknown && !r.missing)) return 'Output unknown';
+  const transfers = rows.filter((r) => r.source === 'backup' && r.s.kind === 'ups');
+  if (transfers.length > 1 && rows.every((r) => r.source === 'connected' || transfers.includes(r))) {
+    return transfers.length + ' on battery';
+  }
   const alerts = [
     ...rows.filter((r) => r.source === 'backup'),
     ...rows.filter((r) => r.source === 'unknown'),
@@ -139,4 +177,76 @@ export function note(r: Row) {
   const ring =
     r.ratio === undefined ? '' : 'The ring shows ' + Math.round(r.ratio) + '% of rated battery output.';
   return [estimate, ring].filter(Boolean).join(' ');
+}
+
+const faultLabels = {
+  FSD: 'Forced shutdown',
+  OVER: 'Overload',
+  LB: 'Low battery',
+  RB: 'Replace battery',
+  BYPASS: 'Bypass active',
+  OFF: 'UPS offline',
+  ALARM: 'UPS alarm',
+};
+
+function warnings(status: Reading, outputV?: number) {
+  const flags = new Set(status?.state.toUpperCase().split(/\s+/));
+  const labels = Object.entries(faultLabels)
+    .filter(([code]) => flags.has(code))
+    .map(([, label]) => label);
+  if (outputV === 0) labels.unshift('No output · 0 V');
+  return labels;
+}
+
+export function voltage(v: number | undefined, precise = false) {
+  if (v === undefined) return '—';
+  if (v > 0 && v < (precise ? 0.05 : 0.5)) return precise ? '<0.1 V' : '<1 V';
+  return v.toFixed(precise ? 1 : 0) + ' V';
+}
+
+export function elapsed(start: number | undefined, now: number) {
+  if (start === undefined || !Number.isFinite(start) || start > now) return '';
+  const seconds = Math.floor((now - start) / 1000);
+  const mins = Math.floor(seconds / 60);
+  if (!mins) return seconds + 's';
+  if (mins >= 60) return Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm';
+  return mins + 'm ' + String(seconds % 60).padStart(2, '0') + 's';
+}
+
+// Keep the original OB time when the device adds a second flag, such as LB.
+export function transferStart(e: Reading, previous: number | undefined, now: number) {
+  const reported = Date.parse(e?.last_changed ?? '');
+  if (previous !== undefined && previous <= now) return previous;
+  return Number.isFinite(reported) && reported <= now ? reported : undefined;
+}
+
+export function details(r: Row, states: Hass['states'], duration: string) {
+  const { s, source } = r;
+  const format = (e: Reading, scales: Record<string, number>, unit: string, digits: number) => {
+    const n = value(e, scales);
+    return n === undefined ? 'Not reported' : Number(n.toFixed(digits)) + (unit === '%' ? '' : ' ') + unit;
+  };
+  const lines: [string, string][] = [];
+  if (s.kind === 'house') {
+    lines.push(
+      ['Grid', source === 'connected' ? 'Connected' : source === 'backup' ? 'Off grid' : 'Unknown'],
+      ['Available energy', format(states[s.energy], { kwh: 1, wh: 0.001 }, 'kWh', 2)],
+    );
+    if (s.health) lines.push(['Battery health', format(states[s.health], percent, '%', 1)]);
+    lines.push(
+      ['House demand', format(states[s.load], power, 'kW', 2)],
+      ['Rated battery output', format(states[s.rated_power], power, 'kW', 2)],
+    );
+  } else {
+    const status = source === 'connected' ? 'Online' : source === 'backup' ? 'On battery' : 'Unknown';
+    lines.push(['Status', status]);
+    if (r.problems.length) lines.push(['Warnings', r.problems.join(' · ')]);
+    if (s.input_voltage) lines.push(['Input voltage', voltage(r.inputV, true)]);
+    if (s.output_voltage) lines.push(['Output voltage', voltage(r.outputV, true)]);
+    if (duration) lines.push(['Time on battery', duration]);
+    const watts = (id?: string) => format(id ? states[id] : undefined, { w: 1, kw: 1000 }, 'W', 0);
+    if (s.wall_power) lines.push(['Wall plug draw', watts(s.wall_power)]);
+    lines.push(['Output power', watts(s.output_power)]);
+  }
+  return lines;
 }

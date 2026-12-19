@@ -97,3 +97,99 @@ export const Reconnecting: Story = {
     await expect(card.shadowRoot!.querySelectorAll('.missing')).toHaveLength(0);
   },
 };
+
+function diagnostics() {
+  const card = example(false, true);
+  const config: SystemConfig[] = ['Rack', 'Study', 'Office', 'Lounge'].map((name) => {
+    const base = 'sensor.' + name.toLowerCase();
+    return {
+      name,
+      kind: 'ups',
+      status: base + '_status',
+      charge: base + '_charge',
+      runtime: base + '_runtime',
+      load: base + '_load',
+      input_voltage: base + '_in',
+      output_voltage: base + '_out',
+    };
+  });
+  const house: SystemConfig = {
+    name: 'House',
+    kind: 'house',
+    status: 'sensor.grid',
+    charge: 'sensor.soc',
+    energy: 'sensor.available',
+    load: 'sensor.demand',
+    rated_power: 'sensor.rated',
+    available_power: 'sensor.limit',
+    health: 'sensor.health',
+  };
+  card.setConfig({ systems: [...config, house] });
+  const states = card.hass!.states;
+  function sensor(id: string, state: string, unit: string) {
+    states[id] = { entity_id: id, state, attributes: { unit_of_measurement: unit } };
+  }
+  sensor('sensor.health', '99', '%');
+  for (const name of ['rack', 'study', 'office', 'lounge']) {
+    sensor('sensor.' + name + '_in', name === 'rack' ? '0' : '241.4', 'V');
+    sensor('sensor.' + name + '_out', name === 'rack' ? '230' : '241.4', 'V');
+  }
+  states['sensor.rack_status']!.last_changed = new Date(Date.now() - 90000).toISOString();
+  return card;
+}
+
+export const VoltageAndDetails: Story = {
+  render: diagnostics,
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const root = card.shadowRoot!;
+    const names = root.querySelectorAll<HTMLButtonElement>('.name');
+    await expect(root.querySelector('.caption')!.textContent).toContain('On battery · 1m');
+    names[0].click();
+    await card.updateComplete;
+    await expect(names[0].getAttribute('aria-expanded')).toBe('true');
+    await expect(root.querySelector('dl:not([hidden])')!.textContent).toContain('230.0 V');
+    const events: string[] = [];
+    card.addEventListener('hass-more-info', (ev) => events.push((ev as CustomEvent).detail.entityId));
+    root.querySelectorAll<HTMLButtonElement>('button.input,button.output').forEach((b) => b.click());
+    await expect(events.slice(0, 2)).toEqual(['sensor.rack_in', 'sensor.rack_out']);
+    names[4].click();
+    await card.updateComplete;
+    await expect(names[0].getAttribute('aria-expanded')).toBe('false');
+    await expect(root.querySelector('dl:not([hidden])')!.textContent).toContain('99%');
+    names[4].click();
+    await card.updateComplete;
+    await expect(root.querySelector('dl:not([hidden])')).toBeNull();
+  },
+};
+
+export const OutputLoss: Story = {
+  render: () => {
+    const card = diagnostics();
+    card.hass!.states['sensor.rack_out']!.state = '0';
+    card.hass!.states['sensor.study_status']!.state = 'OL RB';
+    card.hass!.states['sensor.office_out']!.state = 'unavailable';
+    return card;
+  },
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const root = card.shadowRoot!;
+    await expect(root.querySelector('.failed .time')!.textContent?.trim()).toBe('—');
+    await expect(root.querySelector('.failed .output b')!.textContent).toBe('×');
+    await expect(root.querySelector('.unreported .output b')!.textContent).toBe('?');
+    await expect(root.querySelector('.connected .fault')!.textContent).toBe('Replace battery');
+    const states = card.hass!.states;
+    card.hass = {
+      ...card.hass!,
+      states: {
+        ...states,
+        'sensor.rack_status': { ...states['sensor.rack_status']!, state: 'OL' },
+        'sensor.rack_out': { ...states['sensor.rack_out']!, state: '240' },
+      },
+    };
+    await card.updateComplete;
+    await expect(root.querySelector('.failed, .backup')).toBeNull();
+  },
+};

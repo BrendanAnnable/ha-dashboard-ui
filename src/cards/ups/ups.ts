@@ -1,15 +1,33 @@
 import { LitElement, css, html, nothing, svg, type PropertyValues } from 'lit';
 import { fireMoreInfo, type Hass } from '../../core/hass';
-import { entities, note, row, summary, validate, type Row, type UpsConfig } from './ups-state';
+import {
+  details,
+  elapsed,
+  entities,
+  note,
+  row,
+  summary,
+  transferStart,
+  validate,
+  voltage,
+  type Row,
+  type UpsConfig,
+} from './ups-state';
 
 export class UpsCard extends LitElement {
-  static properties = { hass: { attribute: false }, config: { state: true } };
+  static properties = { hass: { attribute: false }, config: { state: true }, expanded: { state: true } };
   declare hass?: Hass;
   declare private config?: UpsConfig;
+  private expanded = -1;
   private watched: string[] = [];
+  private starts = new Map<string, number>();
+  private timer?: number;
+  private rows: Row[] = [];
 
   setConfig(config: UpsConfig) {
     validate(config);
+    this.expanded = -1;
+    this.starts.clear();
     this.config = config;
     this.watched = config.systems.flatMap(entities);
   }
@@ -20,87 +38,193 @@ export class UpsCard extends LitElement {
     );
   }
 
+  connectedCallback() {
+    super.connectedCallback();
+    this.requestUpdate();
+  }
+
+  disconnectedCallback() {
+    window.clearInterval(this.timer);
+    this.timer = undefined;
+    this.starts.clear();
+    super.disconnectedCallback();
+  }
+
   protected shouldUpdate(changed: PropertyValues) {
     const prev = changed.get('hass') as Hass | undefined;
     return !prev || changed.size > 1 || this.watched.some((id) => prev.states[id] !== this.hass?.states[id]);
   }
 
+  protected willUpdate() {
+    this.rows = this.hass && this.config ? this.config.systems.map((s) => row(s, this.hass!.states)) : [];
+    const next = new Map<string, number>();
+    for (const { s, source } of this.rows) {
+      if (s.kind !== 'ups' || source !== 'backup') continue;
+      const start = transferStart(this.hass!.states[s.status], this.starts.get(s.status), Date.now());
+      if (start !== undefined) next.set(s.status, start);
+    }
+    this.starts = next;
+    if (next.size && this.isConnected && this.timer === undefined) {
+      this.timer = window.setInterval(() => this.requestUpdate(), 1000);
+    } else if (!next.size && this.timer !== undefined) {
+      window.clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
   protected render() {
     if (!this.config || !this.hass) return nothing;
-    const rows = this.config.systems.map((s) => row(s, this.hass!.states));
+    const rows = this.rows;
     const notes = rows
       .filter((r) => r.s.kind === 'house')
       .map(note)
       .filter(Boolean);
+    const hasVolts = rows.some(({ s }) => s.kind === 'ups' && (s.input_voltage || s.output_voltage));
+    const tone = rows.some((r) => r.problems.length)
+      ? 'fault'
+      : rows.some((r) => r.source === 'backup')
+        ? 'alert'
+        : '';
     return html`<ha-card
       ><div class="content">
         <header>
           <strong>${this.config.title ?? 'Backup power'}</strong>
-          <span class=${rows.some((r) => r.source === 'backup') ? 'alert' : ''}>${summary(rows)}</span>
+          <span role="status" class=${tone}>${summary(rows)}</span>
         </header>
         <div class="grid labels">
-          <span>System</span><span>Input</span><span>Charge</span><span>Load</span><span>Runtime</span>
+          <span>System</span><span></span><span>${hasVolts ? 'In' : 'Input'}</span> <span>Charge</span
+          ><span>${hasVolts ? 'Out' : ''}</span><span>Load</span><span>Runtime</span>
         </div>
-        ${rows.map((r) => this.renderRow(r))} ${notes.map((text) => html`<footer>${text}</footer>`)}
+        ${rows.map((r, i) => this.renderRow(r, i))} ${notes.map((text) => html`<footer>${text}</footer>`)}
       </div></ha-card
     >`;
   }
 
-  private renderRow(r: Row) {
-    const { s, source, charge, ratio, runtime, loadText } = r;
+  private wire(
+    name: string,
+    id: string | undefined,
+    volts: number | undefined,
+    marker: string,
+    side: 'input' | 'output',
+  ) {
+    const path = html`<i>${marker ? html`<b>${marker}</b>` : nothing}</i>`;
+    if (!id) return html`<span class="wire ${side}" aria-hidden="true">${path}</span>`;
+    return html`<button
+      class="wire ${side}"
+      aria-label="${name} ${side} voltage ${volts === undefined ? 'unknown' : voltage(volts, true)}"
+      @click=${() => fireMoreInfo(this, id)}
+    >
+      <span>${voltage(volts)}</span>${path}
+    </button>`;
+  }
+
+  private renderRow(r: Row, index: number) {
+    const { s, source, charge, ratio, runtime, loadText, problems, outputV, outputUnknown } = r;
     const house = s.kind === 'house';
     const input = source === 'backup' ? (house ? 'off grid' : 'on battery') : source;
     const unit = house && loadText !== '—' ? 'kW' : '';
-    const details = (id: string) => () => fireMoreInfo(this, id);
-    return html`<div class="grid row ${source}">
-      <div class="name">${s.name}${s.subtitle ? html`<small>${s.subtitle}</small>` : nothing}</div>
-      ${r.missing
-        ? html`<div class="missing">
-            <span
-              >No
-              data${Number.isFinite(r.since)
-                ? ' since ' +
-                  new Date(r.since).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: false,
-                  })
-                : ''}</span
-            >
-          </div>`
-        : html` <button class="input" aria-label="${s.name} input ${input}" @click=${details(s.status)}>
-              <svg viewBox="0 0 20 24" aria-hidden="true">
-                <path d="M7 3v5m6-5v5M3 8h14M4 8v4a6 6 0 0 0 12 0V8M10 18v4" />
-              </svg>
-              <i>${source === 'connected' ? nothing : html`<b>${source === 'backup' ? '×' : '?'}</b>`}</i>
-            </button>
-            <button
-              class="charge"
-              aria-label="${s.name} charge ${charge === undefined ? 'unknown' : charge + '%'}"
-              @click=${details(s.charge)}
-            >
-              <span style="--level:${charge ?? 0}%">${charge === undefined ? '—' : charge + '%'}</span>
-            </button>
-            <button class="load" aria-label="${s.name} load ${loadText} ${unit}" @click=${details(s.load)}>
-              <svg viewBox="0 0 46 46" aria-hidden="true">
-                <circle cx="23" cy="23" r="20" stroke="var(--divider-color)" />
-                ${ratio
-                  ? svg`<circle cx="23" cy="23" r="20" pathLength="100" stroke="var(--ring)"
-            stroke-dasharray="${Math.min(100, ratio)} 100" transform="rotate(-90 23 23)" />`
-                  : nothing}
-              </svg>
-              <span>${loadText}${unit ? html`<small>${unit}</small>` : nothing}</span>
-            </button>
-            <button
-              class="time"
-              aria-label="${s.name} runtime ${runtime}"
-              @click=${details(house ? s.energy : s.runtime)}
-            >
-              ${runtime}
-            </button>`}
-    </div>`;
+    const open = this.expanded === index;
+    const duration = elapsed(this.starts.get(s.status), Date.now());
+    const battery =
+      house && source === 'backup'
+        ? 'Off grid'
+        : source === 'backup'
+          ? ['On battery', duration].filter(Boolean).join(' · ')
+          : '';
+    const warning = problems.length
+      ? problems[0] + (problems.length > 1 ? ' +' + (problems.length - 1) : '')
+      : '';
+    const caption = r.missing ? '' : warning || (outputUnknown ? 'Output unknown' : battery);
+    const history = (id: string) => () => fireMoreInfo(this, id);
+    const outputState = outputV === 0 ? 'failed' : outputUnknown ? 'unreported' : '';
+    return html`<section>
+      <div class="grid row ${source} ${outputState} ${caption ? 'captioned' : ''}">
+        <button
+          class="name"
+          aria-expanded=${String(open)}
+          aria-controls="details-${index}"
+          @click=${() => {
+            this.expanded = open ? -1 : index;
+          }}
+        >
+          ${s.name}${s.subtitle ? html`<small>${s.subtitle}</small>` : nothing}
+          <span aria-hidden="true">›</span>
+        </button>
+        ${r.missing
+          ? html`<div class="missing">
+              <span
+                >No
+                data${Number.isFinite(r.since)
+                  ? ' since ' +
+                    new Date(r.since).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false,
+                    })
+                  : ''}</span
+              >
+            </div>`
+          : html`
+              <button class="plug" aria-label="${s.name} input ${input}" @click=${history(s.status)}>
+                <svg viewBox="0 0 20 24" aria-hidden="true">
+                  <path d="M7 3v5m6-5v5M3 8h14M4 8v4a6 6 0 0 0 12 0V8M10 18v4" />
+                </svg>
+              </button>
+              ${this.wire(
+                s.name,
+                house ? undefined : s.input_voltage,
+                r.inputV,
+                source === 'connected' ? '' : source === 'backup' ? '×' : '?',
+                'input',
+              )}
+              <button
+                class="charge"
+                aria-label="${s.name} charge ${charge === undefined ? 'unknown' : charge + '%'}"
+                @click=${history(s.charge)}
+              >
+                <span style="--level:${charge ?? 0}%">${charge === undefined ? '—' : charge + '%'}</span>
+              </button>
+              ${this.wire(
+                s.name,
+                house ? undefined : s.output_voltage,
+                outputV,
+                outputV === 0 ? '×' : outputUnknown ? '?' : '',
+                'output',
+              )}
+              <button class="load" aria-label="${s.name} load ${loadText} ${unit}" @click=${history(s.load)}>
+                <svg viewBox="0 0 46 46" aria-hidden="true">
+                  <circle cx="23" cy="23" r="20" stroke="var(--divider-color)" />
+                  ${ratio
+                    ? svg`<circle cx="23" cy="23" r="20" pathLength="100" stroke="var(--ring)" stroke-dasharray="${Math.min(100, ratio)} 100" transform="rotate(-90 23 23)"/>`
+                    : nothing}
+                </svg>
+                <span>${loadText}${unit ? html`<small>${unit}</small>` : nothing}</span>
+              </button>
+              <button
+                class="time"
+                aria-label="${s.name} runtime ${runtime}"
+                @click=${history(house ? s.energy : s.runtime)}
+              >
+                ${runtime}
+              </button>
+              ${caption
+                ? html`<span class="caption ${warning ? 'fault' : outputUnknown ? '' : 'alert'}"
+                    >${caption}</span
+                  >`
+                : nothing}
+            `}
+      </div>
+      <dl id="details-${index}" ?hidden=${!open}>
+        ${open
+          ? details(r, this.hass!.states, duration).map(
+              ([key, val]) =>
+                html`<dt>${key}</dt>
+                  <dd>${val}</dd>`,
+            )
+          : nothing}
+      </dl>
+    </section>`;
   }
-
   static styles = css`
     :host {
       display: block;
@@ -110,6 +234,7 @@ export class UpsCard extends LitElement {
       --ring: light-dark(#456ec6, #9dbbff);
       --backup: light-dark(#a65100, #ffba61);
       --muted: var(--secondary-text-color);
+      --fault: light-dark(#b82736, #ff939b);
     }
     .content {
       padding: 16px;
@@ -139,7 +264,9 @@ export class UpsCard extends LitElement {
     .grid {
       display: grid;
       align-items: center;
-      grid-template-columns: 19% 21% 18% 22% 20%;
+      --plug: 21px;
+      --gauge: 44px;
+      grid-template-columns: 19% var(--plug) minmax(0, 1fr) 16% minmax(0, 1fr) var(--gauge) 21%;
       text-align: center;
     }
     .labels {
@@ -152,21 +279,15 @@ export class UpsCard extends LitElement {
     .name {
       text-align: left;
     }
-    .labels :nth-child(2) {
-      text-align: left;
-    }
-    .labels :nth-child(4) {
-      padding-left: 14%;
-    }
     .labels :last-child,
     .time {
       text-align: right;
     }
     .row {
-      min-height: 60px;
+      min-height: 64px;
       --path: var(--mains);
     }
-    .row + .row,
+    section + section,
     footer {
       border-top: 1px solid var(--divider-color);
     }
@@ -176,7 +297,7 @@ export class UpsCard extends LitElement {
     .unknown {
       --path: var(--muted);
     }
-    .name {
+    button.name {
       font-size: 14px;
       font-weight: 500;
       overflow-wrap: anywhere;
@@ -204,43 +325,134 @@ export class UpsCard extends LitElement {
       border-radius: 5px;
       z-index: 1;
     }
-    .input,
+
+    .name span {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 19px;
+      line-height: 1;
+      color: var(--muted);
+    }
+    .name[aria-expanded='true'] span {
+      transform: translateY(-50%) rotate(90deg);
+    }
+    .name:hover {
+      text-decoration: underline;
+    }
+    .plug {
+      z-index: 1;
+    }
+    .plug::before {
+      content: '';
+      position: absolute;
+      inset: 0 -3px;
+    }
+    .wire,
+    .plug,
     .charge {
       display: flex;
       align-items: center;
       color: var(--path);
     }
-    .input svg {
-      width: 20px;
+    .wire {
+      position: relative;
+      justify-content: center;
+    }
+    .plug svg {
+      width: min(100%, 20px);
       height: 23px;
       fill: none;
       stroke: currentColor;
       stroke-width: 2;
       stroke-linecap: round;
     }
-    .input i {
-      flex: 1;
+    .wire i {
       display: flex;
       align-items: center;
-      margin-left: 3px;
+      width: 100%;
     }
-    /* Leave a real gap for the marker on translucent dashboard cards. */
-    .input i::before,
-    .input i::after {
+    .wire i::before,
+    .wire i::after {
       content: '';
       flex: 1;
       height: 2px;
       background: currentColor;
     }
-    .backup .input,
-    .unknown .input {
-      color: var(--muted);
-    }
-    .input b {
+    .wire b {
       flex: 0 0 18px;
       text-align: center;
       font: 600 16px/18px sans-serif;
-      color: var(--path);
+    }
+    .wire span {
+      position: absolute;
+      bottom: calc(50% + 4px);
+      font-size: 12px;
+      white-space: nowrap;
+      color: var(--muted);
+    }
+    .backup .input,
+    .backup .plug,
+    .unreported .output {
+      color: var(--muted);
+    }
+    .backup .input b,
+    .backup .input span {
+      color: var(--backup);
+    }
+    .backup:not(.unreported) .output span {
+      color: var(--primary-text-color);
+      font-weight: 600;
+    }
+    .output {
+      margin-left: 4px;
+    }
+    .failed {
+      --path: var(--fault);
+    }
+    .fault,
+    .failed .output span,
+    .backup.failed .output span,
+    .row.failed .time,
+    .row.failed .charge span {
+      color: var(--fault);
+    }
+    .captioned {
+      box-sizing: border-box;
+      min-height: 76px;
+      grid-template-rows: auto auto;
+      padding: 3px 0 6px;
+    }
+    .caption {
+      grid-column: 3/6;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 14px;
+      pointer-events: none;
+    }
+    .caption.fault {
+      color: var(--fault);
+      font-weight: 600;
+    }
+    dl:not([hidden]) {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 10px;
+      padding: 10px 12px;
+      background: color-mix(in srgb, var(--primary-text-color) 5%, transparent);
+      border-radius: 8px;
+      margin: 0 0 10px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    dt {
+      color: var(--muted);
+    }
+    dd {
+      margin: 0;
+      text-align: right;
+      font-weight: 500;
     }
     .charge span {
       width: 100%;
@@ -274,22 +486,17 @@ export class UpsCard extends LitElement {
     .load {
       display: grid;
       place-items: center;
-      padding-left: 14%;
     }
-    .load:before {
-      content: '';
-      position: absolute;
-      left: 4px;
-      right: calc(43% + 21px);
-      height: 2px;
-      background: var(--path);
-    }
-    .backup .load:before {
+    .backup:not(.failed):not(.unreported) .output i {
       background:
         radial-gradient(circle, var(--primary-text-color) 1.5px, transparent 2px) 0 50%/12px 4px repeat-x,
         linear-gradient(var(--path), var(--path)) center/100% 2px no-repeat;
       height: 4px;
       animation: flow 1.4s linear infinite;
+    }
+    .backup:not(.failed):not(.unreported) .output i::before,
+    .backup:not(.failed):not(.unreported) .output i::after {
+      display: none;
     }
     @keyframes flow {
       to {
@@ -299,7 +506,7 @@ export class UpsCard extends LitElement {
       }
     }
     @media (prefers-reduced-motion: reduce) {
-      .backup .load:before {
+      .backup:not(.failed):not(.unreported) .output i {
         animation: none;
       }
     }
@@ -308,8 +515,8 @@ export class UpsCard extends LitElement {
       grid-area: 1/1;
     }
     .load svg {
-      width: 46px;
-      height: 46px;
+      width: var(--gauge);
+      height: var(--gauge);
       fill: none;
       stroke-width: 4;
       stroke-linecap: round;
@@ -348,24 +555,43 @@ export class UpsCard extends LitElement {
       padding-top: 10px;
       margin-top: 4px;
     }
-    @container (max-width:300px) {
-      .name,
+    @container (max-width:365px) {
+      .grid {
+        --plug: 18px;
+        --gauge: 40px;
+      }
+      button.name,
       .charge span {
+        font-size: 13px;
+      }
+      .labels,
+      .load span,
+      .wire span {
+        font-size: 11px;
+      }
+      .name span {
+        display: none;
+      }
+    }
+    @container (max-width:320px) {
+      .grid {
+        --plug: 16px;
+        --gauge: 36px;
+      }
+      button.name,
+      .charge span,
+      .time {
         font-size: 12px;
       }
       .labels,
-      small {
+      .load span,
+      .wire span,
+      small,
+      .caption {
         font-size: 10px;
       }
-      .load svg {
-        width: 40px;
-        height: 40px;
-      }
-      .load:before {
-        right: calc(43% + 18px);
-      }
-      .load span {
-        font-size: 10px;
+      .wire b {
+        flex-basis: 15px;
       }
     }
   `;
