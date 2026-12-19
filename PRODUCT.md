@@ -1,0 +1,7 @@
+# Dashboard UI
+
+People checking a Home Assistant dashboard should be able to read a device’s state quickly on a phone or wall display. Follow the active theme, keep related readings together and use Home Assistant’s own history for detail. Distinguish reported values, estimates and unavailable data. Never turn a missing reading into zero.
+
+## Decisions
+
+**19 December 2026 · Backup power.** One inline path per system keeps input, charge, load and runtime together. Compare load with a ring and align runtime on the right. A whole-house system can keep the UPS inputs live during an outage, so show each input independently. Label house runtime as an estimate based on the entire system’s available energy at current demand without solar.

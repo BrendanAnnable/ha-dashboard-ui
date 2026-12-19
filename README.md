@@ -13,6 +13,7 @@ is developed and tested in Storybook.
 | [`custom:dash-climate-panel`](#climate-panel) | Tactile hero climate card with target/room temp, −/+ steppers, power pill, countdown/hold status, and HVAC mode bar |
 | [`custom:dash-preset-panel`](#preset-panel) | Segmented preset bar card for lights, fans, or any multi-preset entity, with optional motion-channel status |
 | [`custom:dash-status-bar`](#status-bar) | Slim tablet top status bar with clock, date, weather, and glanceable status or navigation chips |
+| [`custom:dash-ups`](#backup-power) | Input, charge, load and runtime for one or more UPS units and optional house batteries |
 
 ## Install
 
@@ -29,6 +30,46 @@ under Settings → Dashboards → ⋮ → Resources.
 
 The rows go inside an entities card alongside built-in rows; the cards go
 anywhere a built-in Lovelace card does.
+
+## Backup power
+
+Use one row per UPS or whole-house battery. The plug shows input availability. A broken
+line means the UPS is on battery or the house is off grid. Each device reports its
+own status, so a UPS can stay online while the house is off grid. Tap a reading to
+open its Home Assistant details.
+
+```yaml
+type: custom:dash-ups
+title: Backup power
+systems:
+  - name: Rack
+    kind: ups
+    status: sensor.rack_status_data
+    charge: sensor.rack_battery_charge
+    load: sensor.rack_load
+    runtime: sensor.rack_battery_runtime
+  - name: House
+    subtitle: Sigenergy
+    kind: house
+    status: sensor.plant_grid_connection_status
+    charge: sensor.plant_battery_state_of_charge
+    load: sensor.plant_consumed_power
+    energy: sensor.plant_available_max_discharging_capacity
+    rated_power: sensor.plant_ess_rated_discharging_power
+    available_power: sensor.plant_available_max_discharging_power
+```
+
+Only `title` and `subtitle` are optional within this example. Include only the systems
+you need. UPS status accepts NUT flags (`OL`, `OB`, including combined flags), Online
+or On Battery. Charge and UPS load use percent. UPS runtime supports s, min and h.
+
+For a house, use the plant totals, including both inverters when present.
+Grid status accepts `on_grid`, `off_grid_auto` and `off_grid_manual`. Load is current
+household demand in W or kW. The ring compares demand with rated battery output.
+Estimated runtime divides available discharge energy (Wh or kWh) by demand,
+assuming steady consumption, no solar and no conversion losses. It is hidden
+when demand is zero, exceeds rated or available discharge power, or any input
+to that calculation is missing. Tap the estimate for available energy history.
 
 ## Countdown row
 
