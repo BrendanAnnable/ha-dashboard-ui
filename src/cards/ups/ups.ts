@@ -220,22 +220,25 @@ export class UpsCard extends LitElement {
     }
     .input i {
       flex: 1;
-      height: 2px;
+      display: flex;
+      align-items: center;
       margin-left: 3px;
+    }
+    /* Leave a real gap for the marker on translucent dashboard cards. */
+    .input i::before,
+    .input i::after {
+      content: '';
+      flex: 1;
+      height: 2px;
       background: currentColor;
-      position: relative;
     }
     .backup .input,
     .unknown .input {
       color: var(--muted);
     }
     .input b {
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      width: 18px;
-      background: var(--ha-card-background, var(--card-background-color));
+      flex: 0 0 18px;
+      text-align: center;
       font: 600 16px/18px sans-serif;
       color: var(--path);
     }

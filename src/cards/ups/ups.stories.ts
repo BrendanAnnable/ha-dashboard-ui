@@ -64,6 +64,27 @@ export const OffGrid: Story = {
   },
 };
 export const OneOnBattery: Story = { render: () => example(false, true) };
+export const TranslucentCard: Story = {
+  globals: { theme: 'dark' },
+  render: () => {
+    const card = example(false, true);
+    card.style.background = 'linear-gradient(120deg, #344460, #812b40)';
+    card.style.setProperty('--ha-card-background', 'rgba(0, 0, 0, 0.25)');
+    card.style.setProperty('--card-background-color', 'var(--ha-card-background)');
+    card.hass!.states['sensor.study_status']!.state = 'unknown';
+    return card;
+  },
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const markers = [...card.shadowRoot!.querySelectorAll('.input b')];
+    await expect(markers.map((marker) => marker.textContent)).toEqual(['×', '?']);
+    for (const marker of markers) {
+      await expect(getComputedStyle(marker).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      await expect(getComputedStyle(marker.parentElement!).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    }
+  },
+};
 export const Reconnecting: Story = {
   play: async ({ canvasElement }) => {
     const card = getCard(canvasElement);
