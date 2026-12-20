@@ -12,6 +12,7 @@ export default defineConfig({
       },
       {
         extends: true,
+        optimizeDeps: { include: ['lit/directives/keyed.js', 'lit/directives/live.js'] },
         plugins: [storybookTest({ configDir: '.storybook' })],
         test: {
           name: 'storybook',

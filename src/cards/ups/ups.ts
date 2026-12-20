@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, svg, type PropertyValues } from 'lit';
 import { fireMoreInfo, type Hass } from '../../core/hass';
+import { starter, type EditorHass } from './ups-discovery';
 import {
   details,
   elapsed,
@@ -15,6 +16,13 @@ import {
 } from './ups-state';
 
 export class UpsCard extends LitElement {
+  static getConfigElement() {
+    return document.createElement('dash-ups-editor');
+  }
+  static getStubConfig(hass: EditorHass) {
+    return starter(hass);
+  }
+
   static properties = { hass: { attribute: false }, config: { state: true }, expanded: { state: true } };
   declare hass?: Hass;
   declare private config?: ReturnType<typeof validate>;

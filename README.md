@@ -37,6 +37,32 @@ line means the UPS is on battery or the house is off grid. Each device reports i
 own status, so a UPS can stay online while the house is off grid. Tap a name to
 expand the system details. Tap a reading for its Home Assistant history.
 
+### Visual editor
+
+In an Entities card, open the pencil beside a backup power row. To add a new
+row, insert this starter under `entities` in the code editor, then switch back
+to the visual editor and open the row. Complete the sensor selection before saving.
+
+```yaml
+- type: custom:dash-ups
+  system:
+    kind: ups
+```
+
+For a standalone card, search for **Backup power** in Add card. The editor starts
+with the first complete detected system if available. Use **Add system** to
+include more devices. The editor can rename, reorder and remove systems.
+
+Choose **UPS** or **House battery**. **Fill from device** matches enabled sensors
+on one device by name and unit. A different device resets that system's labels
+and readings. Choose missing or ambiguous readings manually. Select the combined
+plant for a whole-house estimate. Assign any wall plug separately.
+
+Complete edits update Home Assistant's preview. Incomplete changes stay in the
+editor until the required fields are filled. Save uses the last complete preview.
+
+### YAML examples
+
 Use `system` for one row inside an Entities card. Copy a UPS or House entry from
 the overview under this key. The list supplies the frame and spacing.
 
