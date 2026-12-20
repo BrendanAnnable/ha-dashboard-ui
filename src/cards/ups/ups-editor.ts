@@ -1,12 +1,14 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { live } from 'lit/directives/live.js';
 import { keyed } from 'lit/directives/keyed.js';
-import { accepts, discover, fields, missing, type Draft, type EditorHass, type Field } from './ups-discovery';
+import { accepts, discover, fields, issue, type Draft, type EditorHass, type Field } from './ups-discovery';
+import { meanings, statusLabels, type Meaning, type SensorKey } from './battery-config';
 import type { HassEntity } from '../../core/hass';
 
 type Config = { type: string; title?: string; systems?: Draft[]; system?: Draft };
-const blank = (): Draft => ({ kind: 'ups' });
+const blank = (): Draft => ({ kind: 'battery' });
 const domains = ['sensor'];
+const statusDomains = ['sensor', 'binary_sensor'];
 
 export class UpsEditor extends LitElement {
   static properties = { hass: { attribute: false }, config: { state: true }, index: { state: true } };
@@ -28,20 +30,20 @@ export class UpsEditor extends LitElement {
           !s ||
           typeof s !== 'object' ||
           Array.isArray(s) ||
-          (s.kind && s.kind !== 'ups' && s.kind !== 'house'),
+          (s.kind && s.kind !== 'battery' && s.kind !== 'ups' && s.kind !== 'house'),
       )
     ) {
       throw new Error('Invalid backup power system');
     }
     this.index = Math.min(this.index, Math.max(0, systems.length - 1));
     this.config = config;
-    this.complete = this.systems.every((s) => !missing(s).length) ? config : undefined;
+    this.complete = this.systems.every((s) => !issue(s)) ? config : undefined;
   }
 
   private get systems(): Draft[] {
     const c = this.config!;
     const systems = c.system ? [c.system] : c.systems?.length ? c.systems : [blank()];
-    return systems.map((s) => (s.kind ? s : { ...s, kind: 'ups' }));
+    return systems.map((s) => (s.kind ? s : { ...s, kind: 'battery' }));
   }
 
   private updateSystems(systems: Draft[], index = this.index, config = this.config!) {
@@ -49,7 +51,7 @@ export class UpsEditor extends LitElement {
     this.config = config.system ? { ...config, system: systems[0] } : { ...config, systems };
     // Home Assistant owns the preview and save button. Keep an unfinished
     // selection local so it cannot replace a working sensor mapping.
-    if (systems.some((s) => missing(s).length)) return;
+    if (systems.some((s) => issue(s))) return;
     this.complete = this.config;
     this.dispatchEvent(
       new CustomEvent('config-changed', {
@@ -66,9 +68,10 @@ export class UpsEditor extends LitElement {
     this.updateSystems(systems);
   }
 
-  private change(key: keyof Draft, value?: string) {
+  private change(key: SensorKey | 'name' | 'subtitle', value?: string) {
     const system = { ...this.systems[this.index], [key]: value };
     if (!value) delete system[key];
+    if (key === 'status' && !value) delete system.status_map;
     this.replace(system);
   }
 
@@ -85,7 +88,7 @@ export class UpsEditor extends LitElement {
       <label
         >Card title<input
           .value=${live(this.config!.title ?? '')}
-          placeholder="Backup power"
+          placeholder=${systems.every((s) => s.kind === 'battery') ? 'Batteries' : 'Backup power'}
           @input=${(e: Event) => {
             const config: Config = { ...this.config!, title: (e.target as HTMLInputElement).value };
             if (!config.title) delete config.title;
@@ -104,7 +107,7 @@ export class UpsEditor extends LitElement {
         >
         <button
           type="button"
-          ?disabled=${systems.some((s) => missing(s).length)}
+          ?disabled=${systems.some((s) => issue(s))}
           @click=${() => this.updateSystems([...this.systems, blank()], systems.length)}
         >
           Add system
@@ -143,8 +146,8 @@ export class UpsEditor extends LitElement {
         .hass=${this.hass}
         .label=${field.label}
         .value=${id}
-        .required=${!field.optional}
-        .includeDomains=${domains}
+        .required=${field.key === 'charge'}
+        .includeDomains=${field.key === 'status' ? statusDomains : domains}
         .placeholder=${'Select a sensor'}
         .entityFilter=${filter}
         @value-changed=${(e: CustomEvent) => {
@@ -171,14 +174,48 @@ export class UpsEditor extends LitElement {
     </label>`;
   }
 
+  private mapping(s: Draft) {
+    if (!s.status) return nothing;
+    const change = (meaning: Meaning, text: string) => {
+      const values = text
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const map = { ...s.status_map };
+      if (values.length) map[meaning] = values;
+      else delete map[meaning];
+      const next: Draft = { ...s, status_map: map };
+      if (!Object.keys(map).length) delete next.status_map;
+      this.replace(next);
+    };
+    return html`<details>
+      <summary>Status mapping</summary>
+      <p>Current value · ${this.hass!.states[s.status]?.state ?? 'Unknown'}</p>
+      <p>Enter matching states separated by commas. Clear all fields to use the preset.</p>
+      <div class="sensors">
+        ${meanings.map((key) => {
+          const value = s.status_map?.[key];
+          return html`<label
+            >${statusLabels[key]}<input
+              .value=${Array.isArray(value) ? value.join(', ') : (value ?? '')}
+              @change=${(e: Event) => change(key, (e.target as HTMLInputElement).value)}
+          /></label>`;
+        })}
+      </div>
+    </details>`;
+  }
+
   protected render() {
     if (!this.hass || !this.config) return nothing;
     const systems = this.systems;
     const current = systems[this.index];
     const devices = discover(this.hass, current.kind);
-    const device = devices.find((d) => d.system.status === current.status);
+    const device = devices.find((d) => d.system.charge === current.charge);
     const house = current.kind === 'house';
-    const incomplete = systems.findIndex((s) => missing(s).length);
+    const [charge, status, ...measurements] = fields[current.kind];
+    const primary = measurements.filter((f) => ['load', 'runtime'].includes(f.key));
+    const extra = measurements.filter((f) => !primary.includes(f));
+    const incomplete = systems.findIndex((s) => issue(s));
     return html`
       ${this.config.system ? nothing : this.listControls(systems)}
       <div class="group">
@@ -189,7 +226,8 @@ export class UpsEditor extends LitElement {
               this.replace({ kind });
             }}
           >
-            <option value="ups" .selected=${!house}>UPS</option>
+            <option value="battery" .selected=${current.kind === 'battery'}>Battery</option>
+            <option value="ups" .selected=${current.kind === 'ups'}>UPS</option>
             <option value="house" .selected=${house}>House battery</option>
           </select></label
         >
@@ -200,7 +238,7 @@ export class UpsEditor extends LitElement {
                   const select = e.target as HTMLSelectElement;
                   const match = devices.find((d) => d.id === select.value);
                   if (!match) return;
-                  const sameDevice = current.status === match.system.status;
+                  const sameDevice = current.charge === match.system.charge;
                   this.replace(sameDevice ? { ...match.system, ...current } : match.system);
                 }}
               >
@@ -216,12 +254,12 @@ export class UpsEditor extends LitElement {
       <div class="group">
         <label
           >Name<input
-            required
+            placeholder="Sensor name"
             .value=${live(current.name ?? '')}
             @input=${(e: Event) => this.change('name', (e.target as HTMLInputElement).value)}
         /></label>
         <label
-          >${house ? 'Subtitle' : 'Circuit'}<input
+          >${current.kind === 'ups' ? 'Circuit' : 'Subtitle'}<input
             placeholder="Optional"
             .value=${live(current.subtitle ?? '')}
             @input=${(e: Event) => this.change('subtitle', (e.target as HTMLInputElement).value)}
@@ -229,8 +267,7 @@ export class UpsEditor extends LitElement {
       </div>
       ${incomplete !== -1
         ? html`<p class="notice" role="status">
-            Fill in ${missing(systems[incomplete]).join(', ')} for
-            ${systems[incomplete].name || 'system ' + (incomplete + 1)}.
+            ${issue(systems[incomplete])}
             ${this.complete
               ? html`Save keeps the last complete preview.
                   <button type="button" @click=${() => this.setConfig(this.complete!)}>
@@ -242,14 +279,15 @@ export class UpsEditor extends LitElement {
       ${keyed(
         this.index + current.kind,
         html`
-          <h3>Required sensors</h3>
-          <div class="sensors">
-            ${fields[current.kind].filter((f) => !f.optional).map((f) => this.picker(f, current))}
-          </div>
+          <h3>Required sensor</h3>
+          ${this.picker(charge, current)}
           <h3>Optional sensors</h3>
-          <div class="sensors">
-            ${fields[current.kind].filter((f) => f.optional).map((f) => this.picker(f, current))}
-          </div>
+          ${this.picker(status, current)} ${this.mapping(current)}
+          <div class="sensors">${primary.map((f) => this.picker(f, current))}</div>
+          <details ?open=${extra.some((f) => current[f.key])}>
+            <summary>Additional readings</summary>
+            <div class="sensors">${extra.map((f) => this.picker(f, current))}</div>
+          </details>
         `,
       )}
     `;
@@ -262,6 +300,14 @@ export class UpsEditor extends LitElement {
       color: var(--primary-text-color);
       padding: 4px 0;
       container-type: inline-size;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--primary-color);
+      padding: 4px 0;
+    }
+    details p {
+      margin: 8px 0;
     }
     .sensors {
       display: grid;

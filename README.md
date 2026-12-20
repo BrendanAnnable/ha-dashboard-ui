@@ -12,7 +12,7 @@ a standalone card. Every state is developed and tested in Storybook.
 | [`custom:dash-climate-panel`](#climate-panel) | Tactile hero climate card with target/room temp, −/+ steppers, power pill, countdown/hold status, and HVAC mode bar |
 | [`custom:dash-preset-panel`](#preset-panel) | Segmented preset bar card for lights, fans, or any multi-preset entity, with optional motion-channel status |
 | [`custom:dash-status-bar`](#status-bar) | Slim tablet top status bar with clock, date, weather, and glanceable status or navigation chips |
-| [`custom:dash-ups`](#backup-power) | Input, charge, load and runtime for one or more UPS units and optional house batteries |
+| [`custom:dash-ups`](#backup-power) | Battery charge and optional readings for any integration, with UPS and house battery presets |
 
 ## Install
 
@@ -32,7 +32,44 @@ anywhere a built-in Lovelace card does.
 
 ## Backup power
 
-Use one row per UPS or whole-house battery. The plug shows input availability. A broken
+Only a charge sensor reporting a percentage is required. Use any Home Assistant
+integration. Omit `kind` for the generic Battery layout. The name defaults to the
+sensor's friendly name. Tap charge for history and expand the name for any extra
+readings.
+
+```yaml
+type: custom:dash-ups
+systems:
+  - charge: sensor.headphones_level
+  - name: Power station
+    charge: sensor.pack_percent
+    status: sensor.pack_mode
+    status_map:
+      connected: [idle, full]
+      charging: ac_input
+      discharging: supplying_load
+      backup: emergency
+    power: sensor.pack_power
+    voltage: sensor.pack_voltage
+    capacity: sensor.pack_capacity
+    health: sensor.pack_health
+    runtime: sensor.pack_time_remaining
+```
+
+The generic layout accepts `load` in % or W/kW, signed `power` in W/kW,
+`voltage` in V, `capacity` in Wh/kWh or Ah/mAh and `health` in %. Capacity
+is a label only. An estimate needs usable `energy` and a positive `load` in
+power units. A configured runtime sensor takes precedence. The card displays
+signed power as reported and never guesses supply state from its sign.
+
+Use a sensor or binary sensor for `status`. Under **Status mapping**, enter one
+or more comma-separated values for each meaning. In YAML use a string or a
+list of strings. Quote binary values such as "on" and "off". Values match the
+entire state, ignoring case and surrounding spaces. An explicit map replaces
+the preset decoder, including any UPS flags. Unmapped states remain unknown.
+Discharging alone never starts a backup timer.
+
+With the optional UPS and House presets, the plug shows input availability. A broken
 line means the UPS is on battery or the house is off grid. Each device reports its
 own status, so a UPS can stay online while the house is off grid. Tap a name to
 expand the system details. Tap a reading for its Home Assistant history.
@@ -46,14 +83,14 @@ to the visual editor and open the row. Complete the sensor selection before savi
 ```yaml
 - type: custom:dash-ups
   system:
-    kind: ups
+    kind: battery
 ```
 
 For a standalone card, search for **Backup power** in Add card. The editor starts
 with the first complete detected system if available. Use **Add system** to
 include more devices. The editor can rename, reorder and remove systems.
 
-Choose **UPS** or **House battery**. **Fill from device** matches enabled sensors
+Choose **Battery**, **UPS** or **House battery**. **Fill from device** matches enabled sensors
 on one device by name and unit. A different device resets that system's labels
 and readings. Choose missing or ambiguous readings manually. Select the combined
 plant for a whole-house estimate. Assign any wall plug separately.
@@ -83,7 +120,7 @@ entities:
   - sensor.rack_power
 ```
 
-Use `systems` for a standalone overview with a heading and column labels,
+Use `systems` for a standalone overview with a heading,
 even for a single system. Supply only one of the two keys.
 
 ```yaml
@@ -110,8 +147,7 @@ systems:
     available_power: sensor.plant_available_max_discharging_power
 ```
 
-The title, subtitles, voltage sensors and health sensor are optional. Include only the systems
-you need. UPS status accepts NUT flags (`OL`, `OB`, including combined flags), Online
+Only charge is mandatory in each system. The two presets recognize common device conventions. UPS status accepts NUT flags (`OL`, `OB`, including combined flags), Online
 or On Battery. Charge and UPS load use percent. UPS runtime supports s, min and h.
 
 Input and output voltage sensors use V. Zero output triggers a fault and hides

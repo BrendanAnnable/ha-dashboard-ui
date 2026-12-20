@@ -238,3 +238,61 @@ export const OutputLoss: Story = {
     await expect(root.querySelector('.failed, .backup')).toBeNull();
   },
 };
+
+export const Batteries: Story = {
+  render: () => {
+    const card = document.createElement('dash-ups') as UpsCard;
+    card.style.maxWidth = '480px';
+    card.setConfig({
+      systems: [
+        { charge: 'sensor.level' },
+        {
+          name: 'Power station',
+          charge: 'sensor.soc',
+          status: 'sensor.mode',
+          status_map: { charging: 'AC supply', discharging: 'output', backup: 'emergency' },
+          load: 'sensor.usage',
+          runtime: 'sensor.left',
+          capacity: 'sensor.size',
+          voltage: 'sensor.voltage',
+          health: 'sensor.health',
+          power: 'sensor.power',
+        },
+        { name: 'Bike', charge: 'sensor.bike', status: 'sensor.bike_state', runtime: 'sensor.ride' },
+        { name: 'Camera', charge: 'sensor.camera' },
+      ],
+    });
+    const reading = (state: string, unit: string) => ({ state, attributes: { unit_of_measurement: unit } });
+    card.hass = fakeHass({
+      'sensor.level': { ...reading('78', '%'), name: 'Headphones' },
+      'sensor.soc': reading('62', '%'),
+      'sensor.mode': { state: 'AC supply' },
+      'sensor.usage': reading('27', '%'),
+      'sensor.left': reading('155', 'min'),
+      'sensor.size': reading('1024', 'Wh'),
+      'sensor.voltage': reading('51.2', 'V'),
+      'sensor.power': reading('-142', 'W'),
+      'sensor.health': reading('97', '%'),
+      'sensor.bike': reading('37', '%'),
+      'sensor.bike_state': { state: 'discharging' },
+      'sensor.ride': reading('52', 'min'),
+      'sensor.camera': reading('0', '%'),
+    });
+    return card;
+  },
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const root = card.shadowRoot!;
+    const rows = root.querySelectorAll('.row');
+    await expect(root.querySelector('.labels,.plug,.backup')).toBeNull();
+    await expect(rows[0].querySelector('.name')?.textContent).toContain('Headphones');
+    await expect(rows[0].querySelector('.time,.state,.load')).toBeNull();
+    await expect(rows[1].querySelector('.state')?.textContent?.trim()).toBe('Charging');
+    await expect(rows[2].querySelector('.state')?.textContent?.trim()).toBe('Discharging');
+    await expect(rows[3].querySelector('.charge')?.textContent?.trim()).toBe('0%');
+    rows[1].querySelector<HTMLButtonElement>('.name')!.click();
+    await card.updateComplete;
+    await expect(root.querySelector('dl:not([hidden])')?.textContent).toContain('-142 W');
+  },
+};

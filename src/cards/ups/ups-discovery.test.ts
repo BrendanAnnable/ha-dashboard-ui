@@ -51,9 +51,10 @@ describe('backup power device suggestions', () => {
     });
     delete hass.states['sensor.rack_output_realpower'];
     const system = discover(hass, 'ups')[0].system;
-    expect(missing(system)).toEqual(['Load']);
+    expect(system.load).toBeUndefined();
+    expect(missing(system)).toEqual([]);
     for (const k of ['input_voltage', 'output_voltage', 'output_power']) expect(system).not.toHaveProperty(k);
-    expect(starter(hass).systems[0]).not.toHaveProperty('status');
+    expect(starter(hass).systems[0]).not.toHaveProperty('load');
   });
   it('uses a complete plant and ignores individual inverter readings', () => {
     const hass = fakeHass({
@@ -78,4 +79,18 @@ describe('backup power device suggestions', () => {
     expect(accepts(field, hass.states['sensor.rack_load']!)).toBe(false);
     expect(discover({ states: hass.states }, 'ups')).toEqual([]);
   });
+});
+
+it('offers unrelated integrations with a unique battery percentage and rejects ambiguous devices', () => {
+  const battery = {
+    state: '79',
+    device: 'headset',
+    attributes: { device_class: 'battery', unit_of_measurement: '%' },
+  };
+  const hass = fakeHass({ 'sensor.unusual': battery, 'sensor.load': reading('%', 'headset') });
+  expect(discover(hass, 'battery')[0].system.charge).toBe('sensor.unusual');
+  expect(starter(hass).systems[0].kind).toBe('battery');
+  expect(discover(fakeHass({ 'sensor.left': battery, 'sensor.right': battery }), 'battery')).toHaveLength(0);
+  const status = fields.battery.find((f) => f.key === 'status')!;
+  expect(accepts(status, { entity_id: 'binary_sensor.grid', state: 'on', attributes: {} })).toBe(true);
 });

@@ -67,7 +67,7 @@ export class UpsCard extends LitElement {
     this.rows = this.hass && this.config ? this.config.systems.map((s) => row(s, this.hass!.states)) : [];
     const next = new Map<string, number>();
     for (const { s, source } of this.rows) {
-      if (s.kind !== 'ups' || source !== 'backup') continue;
+      if (!s.status || s.kind === 'house' || source !== 'backup') continue;
       const start = transferStart(this.hass!.states[s.status], this.starts.get(s.status), Date.now());
       if (start !== undefined) next.set(s.status, start);
     }
@@ -84,15 +84,13 @@ export class UpsCard extends LitElement {
     if (!this.config || !this.hass) return nothing;
     const rows = this.rows;
     if (this.config.inline) {
-      const explanation = this.expanded === 0 && rows[0].s.kind === 'house' ? note(rows[0]) : '';
+      const explanation = this.expanded === 0 ? note(rows[0]) : '';
       return html`<div class="inline">
         ${this.renderRow(rows[0], 0)} ${explanation ? html`<p>${explanation}</p>` : nothing}
       </div>`;
     }
-    const notes = rows
-      .filter((r) => r.s.kind === 'house')
-      .map(note)
-      .filter(Boolean);
+    const notes = rows.map(note).filter(Boolean);
+    const aligned = rows.every((r) => r.fullPath);
     const hasVolts = rows.some(({ s }) => s.kind === 'ups' && (s.input_voltage || s.output_voltage));
     const tone = rows.some((r) => r.problems.length)
       ? 'fault'
@@ -102,13 +100,18 @@ export class UpsCard extends LitElement {
     return html`<ha-card
       ><div class="content">
         <header>
-          <strong>${this.config.title ?? 'Backup power'}</strong>
+          <strong
+            >${this.config.title ??
+            (rows.every((r) => !r.s.kind || r.s.kind === 'battery') ? 'Batteries' : 'Backup power')}</strong
+          >
           <span role="status" class=${tone}>${summary(rows)}</span>
         </header>
-        <div class="grid labels">
-          <span>System</span><span></span><span>${hasVolts ? 'In' : 'Input'}</span> <span>Charge</span
-          ><span>${hasVolts ? 'Out' : ''}</span><span>Load</span><span>Runtime</span>
-        </div>
+        ${aligned
+          ? html`<div class="grid labels">
+              <span>System</span><span></span><span>${hasVolts ? 'In' : 'Input'}</span> <span>Charge</span
+              ><span>${hasVolts ? 'Out' : ''}</span><span>Load</span><span>Runtime</span>
+            </div>`
+          : nothing}
         ${rows.map((r, i) => this.renderRow(r, i))} ${notes.map((text) => html`<footer>${text}</footer>`)}
       </div></ha-card
     >`;
@@ -136,9 +139,9 @@ export class UpsCard extends LitElement {
     const { s, source, charge, ratio, runtime, loadText, problems, outputV, outputUnknown } = r;
     const house = s.kind === 'house';
     const input = source === 'backup' ? (house ? 'off grid' : 'on battery') : source;
-    const unit = house && loadText !== '—' ? 'kW' : '';
+    const unit = r.loadUnit;
     const open = this.expanded === index;
-    const duration = elapsed(this.starts.get(s.status), Date.now());
+    const duration = elapsed(s.status ? this.starts.get(s.status) : undefined, Date.now());
     const battery =
       house && source === 'backup'
         ? 'Off grid'
@@ -149,20 +152,29 @@ export class UpsCard extends LitElement {
       ? problems[0] + (problems.length > 1 ? ' +' + (problems.length - 1) : '')
       : '';
     const caption = r.missing ? '' : warning || (outputUnknown ? 'Output unknown' : battery);
+    const compact = !r.fullPath;
+    const showCaption = caption && (!compact || caption !== battery);
+    const lines = details(r, this.hass!.states, duration);
+    const more = lines.length > 0;
     const history = (id: string) => () => fireMoreInfo(this, id);
     const outputState = outputV === 0 ? 'failed' : outputUnknown ? 'unreported' : '';
     return html`<section>
-      <div class="grid row ${source} ${outputState} ${caption ? 'captioned' : ''}">
+      <div
+        class="${compact ? 'compact' : 'grid'} row ${source} ${outputState} ${caption && !compact
+          ? 'captioned'
+          : ''}"
+      >
         <button
           class="name"
-          aria-expanded=${String(open)}
-          aria-controls="details-${index}"
+          aria-expanded=${more ? String(open) : nothing}
+          aria-controls=${more ? 'details-' + index : nothing}
           @click=${() => {
-            this.expanded = open ? -1 : index;
+            if (more) this.expanded = open ? -1 : index;
+            else fireMoreInfo(this, s.charge);
           }}
         >
-          ${s.name}${s.subtitle ? html`<small>${s.subtitle}</small>` : nothing}
-          <span aria-hidden="true">›</span>
+          ${r.name}${s.subtitle ? html`<small>${s.subtitle}</small>` : nothing}
+          ${more ? html`<span aria-hidden="true">›</span>` : nothing}
         </button>
         ${r.missing
           ? html`<div class="missing">
@@ -179,49 +191,74 @@ export class UpsCard extends LitElement {
               >
             </div>`
           : html`
-              <button class="plug" aria-label="${s.name} input ${input}" @click=${history(s.status)}>
-                <svg viewBox="0 0 20 24" aria-hidden="true">
-                  <path d="M7 3v5m6-5v5M3 8h14M4 8v4a6 6 0 0 0 12 0V8M10 18v4" />
-                </svg>
-              </button>
-              ${this.wire(
-                s.name,
-                house ? undefined : s.input_voltage,
-                r.inputV,
-                source === 'connected' ? '' : source === 'backup' ? '×' : '?',
-                'input',
-              )}
+              ${compact
+                ? nothing
+                : html`<button
+                      class="plug"
+                      aria-label="${r.name} input ${input}"
+                      @click=${history(s.status!)}
+                    >
+                      <svg viewBox="0 0 20 24" aria-hidden="true">
+                        <path d="M7 3v5m6-5v5M3 8h14M4 8v4a6 6 0 0 0 12 0V8M10 18v4" />
+                      </svg>
+                    </button>
+                    ${this.wire(
+                      r.name,
+                      house ? undefined : s.input_voltage,
+                      r.inputV,
+                      source === 'connected' ? '' : source === 'backup' ? '×' : '?',
+                      'input',
+                    )}`}
               <button
                 class="charge"
-                aria-label="${s.name} charge ${charge === undefined ? 'unknown' : charge + '%'}"
+                aria-label="${r.name} charge ${charge === undefined ? 'unknown' : charge + '%'}"
                 @click=${history(s.charge)}
               >
                 <span style="--level:${charge ?? 0}%">${charge === undefined ? '—' : charge + '%'}</span>
               </button>
-              ${this.wire(
-                s.name,
-                house ? undefined : s.output_voltage,
-                outputV,
-                outputV === 0 ? '×' : outputUnknown ? '?' : '',
-                'output',
-              )}
-              <button class="load" aria-label="${s.name} load ${loadText} ${unit}" @click=${history(s.load)}>
-                <svg viewBox="0 0 46 46" aria-hidden="true">
-                  <circle cx="23" cy="23" r="20" stroke="var(--divider-color)" />
-                  ${ratio
-                    ? svg`<circle cx="23" cy="23" r="20" pathLength="100" stroke="var(--ring)" stroke-dasharray="${Math.min(100, ratio)} 100" transform="rotate(-90 23 23)"/>`
-                    : nothing}
-                </svg>
-                <span>${loadText}${unit ? html`<small>${unit}</small>` : nothing}</span>
-              </button>
-              <button
-                class="time"
-                aria-label="${s.name} runtime ${runtime}"
-                @click=${history(house ? s.energy : s.runtime)}
-              >
-                ${runtime}
-              </button>
-              ${caption
+              ${compact
+                ? nothing
+                : this.wire(
+                    r.name,
+                    house ? undefined : s.output_voltage,
+                    outputV,
+                    outputV === 0 ? '×' : outputUnknown ? '?' : '',
+                    'output',
+                  )}
+              ${s.load
+                ? html`<button
+                    class="load"
+                    aria-label="${r.name} load ${loadText} ${unit}"
+                    @click=${history(s.load)}
+                  >
+                    <svg viewBox="0 0 46 46" aria-hidden="true">
+                      <circle cx="23" cy="23" r="20" stroke="var(--divider-color)" />
+                      ${ratio
+                        ? svg`<circle cx="23" cy="23" r="20" pathLength="100" stroke="var(--ring)" stroke-dasharray="${Math.min(100, ratio)} 100" transform="rotate(-90 23 23)"/>`
+                        : nothing}
+                    </svg>
+                    <span>${loadText}${unit ? html`<small>${unit}</small>` : nothing}</span>
+                  </button>`
+                : nothing}
+              ${r.runtimeId
+                ? html`<button
+                    class="time"
+                    aria-label="${r.name} runtime ${runtime}"
+                    @click=${history(r.runtimeId)}
+                  >
+                    ${runtime}
+                  </button>`
+                : nothing}
+              ${compact && s.status
+                ? html`<button
+                    class="state"
+                    aria-label="${r.name} status ${r.status}"
+                    @click=${history(s.status)}
+                  >
+                    ${battery || r.status}
+                  </button>`
+                : nothing}
+              ${showCaption
                 ? html`<span class="caption ${warning ? 'fault' : outputUnknown ? '' : 'alert'}"
                     >${caption}</span
                   >`
@@ -230,7 +267,7 @@ export class UpsCard extends LitElement {
       </div>
       <dl id="details-${index}" ?hidden=${!open}>
         ${open
-          ? details(r, this.hass!.states, duration).map(
+          ? lines.map(
               ([key, val]) =>
                 html`<dt>${key}</dt>
                   <dd>${val}</dd>`,
@@ -292,6 +329,82 @@ export class UpsCard extends LitElement {
       --gauge: 44px;
       grid-template-columns: 19% var(--plug) minmax(0, 1fr) 16% minmax(0, 1fr) var(--gauge) 21%;
       text-align: center;
+    }
+    .compact {
+      display: grid;
+      grid-template-columns: 32% minmax(0, 1fr) auto auto;
+      align-items: center;
+      align-content: center;
+      padding: 4px 0;
+      box-sizing: border-box;
+      --gauge: 40px;
+    }
+    .compact .name {
+      grid-column: 1;
+      grid-row: 1;
+      height: auto;
+      min-height: 44px;
+      padding-inline-end: 20px;
+    }
+    .compact .name span {
+      right: 8px;
+    }
+    .compact:has(.state) .name {
+      min-height: 26px;
+      align-self: end;
+    }
+    .compact .charge {
+      grid-column: 2;
+      grid-row: 1/3;
+      margin-inline-end: 5px;
+    }
+    .compact .load {
+      grid-column: 3;
+      grid-row: 1/3;
+      margin-inline-start: 7px;
+    }
+    .compact .time {
+      grid-column: 4;
+      grid-row: 1/3;
+      width: min(21cqi, 100px);
+      padding-inline-start: 4px;
+    }
+    .compact .state {
+      grid-column: 1;
+      grid-row: 2;
+      text-align: left;
+      height: auto;
+      min-height: 22px;
+      align-self: start;
+      font-size: 12px;
+      color: var(--secondary-text-color);
+      overflow-wrap: anywhere;
+    }
+    .compact .caption {
+      grid-column: 1/-1;
+      grid-row: 3;
+      text-align: center;
+      padding-bottom: 4px;
+    }
+    .compact.backup .state {
+      color: var(--backup);
+    }
+    .compact.charging .state {
+      color: var(--mains);
+    }
+    .compact .missing {
+      grid-row: 1/3;
+    }
+    @container (max-width:320px) {
+      .compact {
+        --gauge: 34px;
+      }
+      .compact .state {
+        font-size: 11px;
+      }
+      .compact .name {
+        padding-inline-end: 5px;
+      }
     }
     .labels {
       font-size: 12px;

@@ -190,3 +190,91 @@ describe('UPS diagnostics', () => {
     expect(Object.fromEntries(details(row(device, states), watts, ''))['Output power']).toBe('0 W');
   });
 });
+
+describe('battery capabilities', () => {
+  const basic = { charge: 'sensor.charge' };
+  const flex = {
+    ...basic,
+    status: 'binary_sensor.supply',
+    status_map: {
+      connected: 'on',
+      backup: ['off', 'emergency'],
+      charging: 'topping up',
+      discharging: 'running',
+    },
+  };
+  it('renders just a charge sensor without claiming a grid connection', () => {
+    for (const kind of [undefined, 'battery', 'ups', 'house'] as const) {
+      const s = { ...basic, kind };
+      validate({ system: s });
+      const r = view(s);
+      expect(r).toMatchObject({
+        source: 'none',
+        charge: 37,
+        missing: false,
+        fullPath: false,
+        runtimeId: undefined,
+      });
+      expect(details(r, {}, '')).toEqual([]);
+      expect(summary([r])).toBe('');
+      expect(view(s, { 'sensor.charge': reading(0, '%') }).charge).toBe(0);
+      expect(row(s, {}).missing).toBe(true);
+    }
+    expect(() => validate({ system: {} as SystemConfig })).toThrow();
+  });
+  it('keeps the custom state mapping independent from the optional preset', () => {
+    for (const [state, source] of Object.entries({
+      ON: 'connected',
+      off: 'backup',
+      emergency: 'backup',
+      'Topping up': 'charging',
+      running: 'discharging',
+      unavailable: 'unknown',
+      OL: 'unknown',
+    })) {
+      const r = view({ ...flex, kind: 'ups' }, { 'binary_sensor.supply': reading(state) });
+      expect(r.source).toBe(source);
+      expect(r.problems).toEqual([]);
+    }
+    expect(() =>
+      validate({ system: { ...flex, status_map: { connected: 'on', backup: ' On ' } } }),
+    ).toThrow();
+    expect(() => validate({ system: { ...flex, status_map: { backup: 'unavailable' } } })).toThrow();
+    expect(() => validate({ system: { ...basic, status_map: { connected: 'online' } } })).toThrow();
+    expect(view({ ...basic, status: 'sensor.status' }, { 'sensor.status': reading('OB LB') })).toMatchObject({
+      source: 'unknown',
+      problems: [],
+    });
+  });
+  it('separates signed power and capacity from demand and available energy', () => {
+    const s = {
+      ...basic,
+      voltage: 'sensor.volts',
+      capacity: 'sensor.size',
+      power: 'sensor.watts',
+      health: 'sensor.health',
+      load: 'sensor.demand',
+    };
+    const states = fakeHass({
+      ...readings,
+      'sensor.volts': reading(12.62, 'V'),
+      'sensor.size': reading(50, 'Ah'),
+      'sensor.watts': reading(-260, 'W'),
+      'sensor.health': reading(98, '%'),
+    }).states;
+    const v = row(s, states);
+    expect(v.runtimeId).toBeUndefined();
+    expect(Object.fromEntries(details(v, states, ''))).toEqual({
+      'Battery voltage': '12.62 V',
+      Capacity: '50 Ah',
+      'Battery power': '-260 W',
+      'Battery health': '98%',
+    });
+    const estimate = { ...s, energy: 'sensor.available' };
+    expect(view(estimate).runtime).toBe('≈13 h');
+    expect(view({ ...estimate, runtime: 'sensor.runtime' }).runtime).toBe('2h 50m');
+    expect(
+      view({ ...estimate, runtime: 'sensor.runtime' }, { 'sensor.runtime': reading('unavailable') }).runtime,
+    ).toBe('—');
+  });
+});

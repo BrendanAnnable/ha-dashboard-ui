@@ -95,3 +95,41 @@ export const Standalone: Story = {
     await expect(preview.shadowRoot!.querySelectorAll('section')).toHaveLength(1);
   },
 };
+
+export const ChargeOnly: Story = {
+  render: () => {
+    const editor = UpsCard.getConfigElement() as UpsEditor;
+    editor.hass = fakeHass({
+      'sensor.level': { state: '54', attributes: { unit_of_measurement: '%' } },
+      'binary_sensor.grid': { state: 'on' },
+    });
+    editor.setConfig({ type: 'custom:dash-ups', system: { kind: 'battery', charge: 'sensor.level' } });
+    return editor;
+  },
+  play: async ({ canvasElement }) => {
+    const editor = canvasElement.querySelector('dash-ups-editor') as UpsEditor;
+    await editor.updateComplete;
+    const root = editor.shadowRoot!;
+    const events: CustomEvent[] = [];
+    editor.addEventListener('config-changed', (ev) => events.push(ev as CustomEvent));
+    const set = async (input: HTMLInputElement, value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event('change'));
+      await editor.updateComplete;
+    };
+    const status = root.querySelector<HTMLInputElement>('input[list="status"]')!;
+    await set(status, 'binary_sensor.grid');
+    const inputs = root.querySelectorAll<HTMLInputElement>('details input');
+    await set(inputs[0], 'on');
+    await set(inputs[3], 'off, isolated');
+    await expect(events.at(-1)!.detail.config.system.status_map).toEqual({
+      connected: ['on'],
+      backup: ['off', 'isolated'],
+    });
+    await set(inputs[3], 'on');
+    await expect(root.querySelector('.notice')?.textContent).toContain('only once');
+    await expect(events).toHaveLength(3);
+    await set(status, '');
+    await expect(events.at(-1)!.detail.config.system).toEqual({ kind: 'battery', charge: 'sensor.level' });
+  },
+};

@@ -36,6 +36,6 @@ if (!registry.customCards.some((card) => card.type === 'dash-ups')) {
   registry.customCards.push({
     type: 'dash-ups',
     name: 'Backup power',
-    description: 'UPS and house battery charge, load and runtime.',
+    description: 'Battery charge, optional telemetry and backup runtime.',
   });
 }
