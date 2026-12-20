@@ -21,16 +21,20 @@ export type SystemConfig = System &
     | { kind: 'house'; energy: string; rated_power: string; available_power: string; health?: string }
   );
 
-export interface UpsConfig {
-  title?: string;
-  systems: SystemConfig[];
-}
+export type UpsConfig =
+  | { title?: string; systems: SystemConfig[]; system?: never }
+  | { system: SystemConfig; systems?: never; title?: never };
 
 export function validate(config: UpsConfig) {
-  if (!Array.isArray(config?.systems) || !config.systems.length) {
-    throw new Error('Set systems to a list of backup power sources');
+  const inline = config?.system !== undefined;
+  if (inline && config.systems !== undefined) {
+    throw new Error('Choose either system for a row or systems for a card');
   }
-  for (const s of config.systems) {
+  const systems = inline ? [config.system] : config?.systems;
+  if (!Array.isArray(systems) || !systems.length) {
+    throw new Error('Set system to one backup power source or systems to a nonempty list');
+  }
+  for (const s of systems) {
     if (
       !s?.name ||
       !['ups', 'house'].includes(s.kind) ||
@@ -39,6 +43,7 @@ export function validate(config: UpsConfig) {
       throw new Error('Each system needs a name, kind and all its sensor IDs');
     }
   }
+  return { inline, systems, title: config.title };
 }
 
 export function entities(s: SystemConfig) {

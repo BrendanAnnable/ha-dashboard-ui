@@ -98,7 +98,7 @@ export const Reconnecting: Story = {
   },
 };
 
-function diagnostics() {
+function diagnostics(single?: 'ups' | 'house') {
   const card = example(false, true);
   const config: SystemConfig[] = ['Rack', 'Study', 'Office', 'Lounge'].map((name) => {
     const base = 'sensor.' + name.toLowerCase();
@@ -124,7 +124,9 @@ function diagnostics() {
     available_power: 'sensor.limit',
     health: 'sensor.health',
   };
-  card.setConfig({ systems: [...config, house] });
+  card.setConfig(
+    single ? { system: single === 'house' ? house : config[0] } : { systems: [...config, house] },
+  );
   const states = card.hass!.states;
   function sensor(id: string, state: string, unit: string) {
     states[id] = { entity_id: id, state, attributes: { unit_of_measurement: unit } };
@@ -138,8 +140,51 @@ function diagnostics() {
   return card;
 }
 
+export const EntityRow: Story = {
+  render: () => diagnostics('ups'),
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const root = card.shadowRoot!;
+    await expect(root.querySelector('ha-card, header, .labels, footer')).toBeNull();
+    await expect(root.querySelectorAll('section')).toHaveLength(1);
+    await expect(root.querySelector('.caption')?.textContent).toContain('On battery');
+    root.querySelector<HTMLButtonElement>('.name')!.click();
+    await card.updateComplete;
+    await expect(root.querySelector('dl')?.textContent).toContain('230.0 V');
+    const events: string[] = [];
+    card.addEventListener('hass-more-info', (ev) => events.push((ev as CustomEvent).detail.entityId));
+    root.querySelector<HTMLButtonElement>('button.output')!.click();
+    await expect(events).toEqual(['sensor.rack_out']);
+    const connected = card.hass;
+    card.hass = fakeHass({});
+    await card.updateComplete;
+    await expect(root.querySelector('.missing')).toBeTruthy();
+    card.hass = connected;
+    root.querySelector<HTMLButtonElement>('.name')!.click();
+    await card.updateComplete;
+    await expect(root.querySelector('.missing')).toBeNull();
+    await expect(root.querySelector('.caption')?.textContent).toContain('On battery');
+  },
+};
+
+export const HouseRow: Story = {
+  render: () => diagnostics('house'),
+  play: async ({ canvasElement }) => {
+    const card = getCard(canvasElement);
+    await card.updateComplete;
+    const root = card.shadowRoot!;
+    await expect(root.querySelector('.time')?.textContent).toContain('≈');
+    await expect(root.textContent).not.toContain('no solar');
+    root.querySelector<HTMLButtonElement>('.name')!.click();
+    await card.updateComplete;
+    await expect(root.textContent).toContain('no solar');
+    await expect(root.querySelector('dl')?.textContent).toContain('99%');
+  },
+};
+
 export const VoltageAndDetails: Story = {
-  render: diagnostics,
+  render: () => diagnostics(),
   play: async ({ canvasElement }) => {
     const card = getCard(canvasElement);
     await card.updateComplete;

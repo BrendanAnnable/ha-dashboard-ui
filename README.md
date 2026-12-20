@@ -1,9 +1,8 @@
 # ha-dashboard-ui
 
-Custom rows and cards for Home Assistant dashboards. Rows and the countdown tile
-wrap Home Assistant's own elements; the tablet dashboard cards build directly on
-`<ha-card>` and `<ha-icon>` using Home Assistant's theme variables. Every state
-is developed and tested in Storybook.
+Custom rows and cards for Home Assistant dashboards. The countdown and channel
+rows wrap Home Assistant's own elements. Backup power works as either a row or
+a standalone card. Every state is developed and tested in Storybook.
 
 | Element | What it shows |
 |---|---|
@@ -37,6 +36,29 @@ Use one row per UPS or whole-house battery. The plug shows input availability. A
 line means the UPS is on battery or the house is off grid. Each device reports its
 own status, so a UPS can stay online while the house is off grid. Tap a name to
 expand the system details. Tap a reading for its Home Assistant history.
+
+Use `system` for one row inside an Entities card. Copy a UPS or House entry from
+the overview under this key. The list supplies the frame and spacing.
+
+```yaml
+type: entities
+entities:
+  - sensor.rack_temperature
+  - type: custom:dash-ups
+    system:
+      name: Rack
+      kind: ups
+      status: sensor.rack_status_data
+      charge: sensor.rack_battery_charge
+      load: sensor.rack_load
+      runtime: sensor.rack_battery_runtime
+      input_voltage: sensor.rack_input_voltage
+      output_voltage: sensor.rack_output_voltage
+  - sensor.rack_power
+```
+
+Use `systems` for a standalone overview with a heading and column labels,
+even for a single system. Supply only one of the two keys.
 
 ```yaml
 type: custom:dash-ups

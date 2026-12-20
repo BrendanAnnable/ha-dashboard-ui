@@ -10,6 +10,7 @@ import {
   summary,
   validate,
   type SystemConfig,
+  type UpsConfig,
 } from './ups-state';
 
 const ups = {
@@ -48,6 +49,19 @@ const readings = {
 const view = (s: SystemConfig, overrides = {}) => row(s, fakeHass({ ...readings, ...overrides }).states);
 
 describe('backup power', () => {
+  it('selects the layout by key and rejects ambiguous or invalid YAML', () => {
+    expect(validate({ system: ups })).toMatchObject({ inline: true, systems: [ups] });
+    expect(validate({ systems: [ups] })).toMatchObject({ inline: false, systems: [ups] });
+    for (const config of [
+      {},
+      { system: ups, systems: [house] },
+      { system: null },
+      { system: [ups] },
+      { system: { ...house, energy: '' } },
+    ]) {
+      expect(() => validate(config as UpsConfig)).toThrow();
+    }
+  });
   it('requires explicit sensors', () => {
     expect(() => validate({ systems: [] })).toThrow();
     expect(() => validate({ systems: [{ ...house, energy: '' }] })).toThrow();

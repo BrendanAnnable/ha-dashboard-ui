@@ -7,3 +7,5 @@ People checking a Home Assistant dashboard should be able to read a device’s s
 **19 December 2026 · Backup power.** One inline path per system keeps input, charge, load and runtime together. Compare load with a ring and align runtime on the right. A whole-house system can keep the UPS inputs live during an outage, so show each input independently. Label house runtime as an estimate based on the entire system’s available energy at current demand without solar.
 
 **19 December 2026 · Backup power diagnostics.** Show input and output voltage independently. Time spent on battery and remaining runtime answer different questions. Treat missing telemetry as unknown and reserve fault indicators for measured loss or explicit warnings. Tap a name to expand diagnostics and a reading for history.
+
+**20 December 2026 · Backup power row.** A single `system` belongs inside an Entities list. The parent supplies the frame and spacing. A `systems` list keeps the standalone overview, even for one system. Both use the same readings and interactions.

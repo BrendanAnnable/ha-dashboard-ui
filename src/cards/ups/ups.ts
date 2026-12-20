@@ -17,7 +17,7 @@ import {
 export class UpsCard extends LitElement {
   static properties = { hass: { attribute: false }, config: { state: true }, expanded: { state: true } };
   declare hass?: Hass;
-  declare private config?: UpsConfig;
+  declare private config?: ReturnType<typeof validate>;
   private expanded = -1;
   private watched: string[] = [];
   private starts = new Map<string, number>();
@@ -25,14 +25,14 @@ export class UpsCard extends LitElement {
   private rows: Row[] = [];
 
   setConfig(config: UpsConfig) {
-    validate(config);
+    this.config = validate(config);
     this.expanded = -1;
     this.starts.clear();
-    this.config = config;
-    this.watched = config.systems.flatMap(entities);
+    this.watched = this.config.systems.flatMap(entities);
   }
 
   getCardSize() {
+    if (this.config?.inline) return 1;
     return (
       2 + (this.config?.systems.length ?? 0) + Number(this.config?.systems.some((s) => s.kind === 'house'))
     );
@@ -75,6 +75,12 @@ export class UpsCard extends LitElement {
   protected render() {
     if (!this.config || !this.hass) return nothing;
     const rows = this.rows;
+    if (this.config.inline) {
+      const explanation = this.expanded === 0 && rows[0].s.kind === 'house' ? note(rows[0]) : '';
+      return html`<div class="inline">
+        ${this.renderRow(rows[0], 0)} ${explanation ? html`<p>${explanation}</p>` : nothing}
+      </div>`;
+    }
     const notes = rows
       .filter((r) => r.s.kind === 'house')
       .map(note)
@@ -236,9 +242,18 @@ export class UpsCard extends LitElement {
       --muted: var(--secondary-text-color);
       --fault: light-dark(#b82736, #ff939b);
     }
+    .content,
+    .inline {
+      container-type: inline-size;
+    }
     .content {
       padding: 16px;
-      container-type: inline-size;
+    }
+    .inline .row:not(.captioned) {
+      min-height: 48px;
+    }
+    .inline p {
+      margin: 0;
     }
     header {
       display: flex;
@@ -253,6 +268,7 @@ export class UpsCard extends LitElement {
       flex: none;
     }
     header span,
+    .inline p,
     footer {
       font-size: 12px;
       line-height: 1.4;
